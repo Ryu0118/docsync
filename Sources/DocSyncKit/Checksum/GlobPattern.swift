@@ -6,11 +6,13 @@ import Foundation
 /// form so matching stays identical to Swift's grapheme-cluster semantics (canonical equivalence,
 /// `?` consuming one extended grapheme cluster).
 package struct IndexedPath: Sendable {
+    /// The original path string.
     package let string: String
     let bytes: [UInt8]
     /// Non-nil only for paths that cannot be matched byte-wise.
     let characters: [Character]?
 
+    /// Prepares `string` for repeated matching.
     package init(_ string: String) {
         self.string = string
         let bytes = Array(string.utf8)
@@ -27,12 +29,14 @@ package struct IndexedPath: Sendable {
 /// - `?` matches exactly one character that is not `/`
 /// - everything else (including `[` and `]`) is a literal
 package struct GlobPattern: Sendable {
+    /// The pattern text as written in the config.
     package let source: String
     private let bytes: [UInt8]
     private let characters: [Character]
     private let isByteMatchable: Bool
     private let prefilter: Prefilter
 
+    /// Compiles `source` once.
     package init(_ source: String) {
         self.source = source
         let bytes = Array(source.utf8)
@@ -47,23 +51,25 @@ package struct GlobPattern: Sendable {
         byte < 0x80 && byte != 0x0D
     }
 
+    /// Returns true if `path` matches this pattern.
     package func matches(_ path: String) -> Bool {
         matches(IndexedPath(path))
     }
 
+    /// Returns true if the prepared `path` matches this pattern.
     package func matches(_ path: IndexedPath) -> Bool {
         if isByteMatchable, path.characters == nil {
             guard prefilter.mightMatch(path.bytes) else { return false }
             return bytes.withUnsafeBufferPointer { pattern in
                 path.bytes.withUnsafeBufferPointer { text in
-                    globMatch(pattern, 0, text, 0, .bytes)
+                    GlobMatcher.match(pattern, 0, text, 0, .bytes)
                 }
             }
         }
         let text = path.characters ?? Array(path.string)
         return characters.withUnsafeBufferPointer { pattern in
             text.withUnsafeBufferPointer { text in
-                globMatch(pattern, 0, text, 0, .characters)
+                GlobMatcher.match(pattern, 0, text, 0, .characters)
             }
         }
     }
@@ -158,63 +164,65 @@ extension GlobSymbols<Character> {
     static let characters = Self(star: "*", question: "?", slash: "/")
 }
 
-/// Backtracking glob matcher shared by the byte and the grapheme-cluster paths.
-private func globMatch<Element: Equatable & Sendable>(
-    _ pattern: UnsafeBufferPointer<Element>,
-    _ patternStart: Int,
-    _ text: UnsafeBufferPointer<Element>,
-    _ textStart: Int,
-    _ symbols: GlobSymbols<Element>,
-) -> Bool {
-    var patIdx = patternStart
-    var textIdx = textStart
-    while patIdx < pattern.count {
-        let element = pattern[patIdx]
-        if element == symbols.star {
-            return globMatchStar(pattern, patIdx, text, textIdx, symbols)
-        }
-        guard textIdx < text.count else { return false }
-        if element == symbols.question {
-            guard text[textIdx] != symbols.slash else { return false }
-        } else {
-            guard element == text[textIdx] else { return false }
-        }
-        patIdx += 1
-        textIdx += 1
-    }
-    return textIdx == text.count
-}
-
-/// Handles the `*` / `**` at `patternIndex`.
-private func globMatchStar<Element: Equatable & Sendable>(
-    _ pattern: UnsafeBufferPointer<Element>,
-    _ patternIndex: Int,
-    _ text: UnsafeBufferPointer<Element>,
-    _ textIndex: Int,
-    _ symbols: GlobSymbols<Element>,
-) -> Bool {
-    var attempt = textIndex
-    if patternIndex + 1 < pattern.count, pattern[patternIndex + 1] == symbols.star {
-        var next = patternIndex + 2
-        if next < pattern.count, pattern[next] == symbols.slash {
-            next += 1
-        }
-        while true {
-            if globMatch(pattern, next, text, attempt, symbols) {
-                return true
+private enum GlobMatcher {
+    /// Backtracking glob matcher shared by the byte and the grapheme-cluster paths.
+    static func match<Element: Equatable & Sendable>(
+        _ pattern: UnsafeBufferPointer<Element>,
+        _ patternStart: Int,
+        _ text: UnsafeBufferPointer<Element>,
+        _ textStart: Int,
+        _ symbols: GlobSymbols<Element>,
+    ) -> Bool {
+        var patIdx = patternStart
+        var textIdx = textStart
+        while patIdx < pattern.count {
+            let element = pattern[patIdx]
+            if element == symbols.star {
+                return matchStar(pattern, patIdx, text, textIdx, symbols)
             }
-            if attempt >= text.count {
-                return false
+            guard textIdx < text.count else { return false }
+            if element == symbols.question {
+                guard text[textIdx] != symbols.slash else { return false }
+            } else {
+                guard element == text[textIdx] else { return false }
+            }
+            patIdx += 1
+            textIdx += 1
+        }
+        return textIdx == text.count
+    }
+
+    /// Handles the `*` / `**` at `patternIndex`.
+    static func matchStar<Element: Equatable & Sendable>(
+        _ pattern: UnsafeBufferPointer<Element>,
+        _ patternIndex: Int,
+        _ text: UnsafeBufferPointer<Element>,
+        _ textIndex: Int,
+        _ symbols: GlobSymbols<Element>,
+    ) -> Bool {
+        var attempt = textIndex
+        if patternIndex + 1 < pattern.count, pattern[patternIndex + 1] == symbols.star {
+            var next = patternIndex + 2
+            if next < pattern.count, pattern[next] == symbols.slash {
+                next += 1
+            }
+            while true {
+                if match(pattern, next, text, attempt, symbols) {
+                    return true
+                }
+                if attempt >= text.count {
+                    return false
+                }
+                attempt += 1
+            }
+        }
+        let next = patternIndex + 1
+        while attempt < text.count, text[attempt] != symbols.slash {
+            if match(pattern, next, text, attempt, symbols) {
+                return true
             }
             attempt += 1
         }
+        return match(pattern, next, text, attempt, symbols)
     }
-    let next = patternIndex + 1
-    while attempt < text.count, text[attempt] != symbols.slash {
-        if globMatch(pattern, next, text, attempt, symbols) {
-            return true
-        }
-        attempt += 1
-    }
-    return globMatch(pattern, next, text, attempt, symbols)
 }

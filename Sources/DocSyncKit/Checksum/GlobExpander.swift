@@ -76,19 +76,6 @@ package enum GlobExpander {
         patterns.filter(isGlob)
     }
 
-    private static func expand(
-        patterns: [String],
-        matches: (String) throws -> [String],
-    ) throws -> [String] {
-        let expanded = try patterns.flatMap { pattern -> [String] in
-            guard isGlob(pattern) else { return [pattern] }
-            let matched = try matches(pattern)
-            guard !matched.isEmpty else { throw ChecksumError.noGlobMatches(pattern) }
-            return matched
-        }
-        return Array(Set(expanded)).sorted()
-    }
-
     /// Enumerates every file (not directory) under `base`. Exposed for callers that want to
     /// reuse the result across multiple ``expand(patterns:relativeTo:fileManager:cachedAllFiles:)`` calls.
     package static func collectAllFiles(
@@ -128,6 +115,19 @@ package enum GlobExpander {
     /// `**` matches zero or more path components; `*` matches within a single component; `?` matches one character.
     package static func matchesGlob(pattern: String, path: String) -> Bool {
         GlobPattern(pattern).matches(path)
+    }
+
+    private static func expand(
+        patterns: [String],
+        matches: (String) throws -> [String],
+    ) throws -> [String] {
+        let expanded = try patterns.flatMap { pattern -> [String] in
+            guard isGlob(pattern) else { return [pattern] }
+            let matched = try matches(pattern)
+            guard !matched.isEmpty else { throw ChecksumError.noGlobMatches(pattern) }
+            return matched
+        }
+        return Array(Set(expanded)).sorted()
     }
 
     private static func isGlob(_ pattern: String) -> Bool {

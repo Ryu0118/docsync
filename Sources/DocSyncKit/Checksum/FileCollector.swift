@@ -112,24 +112,38 @@ struct FileCollector: Sendable {
             // entry entirely, as the `fileExists`-based code before the enumerator did.
             guard let values = try? url.resourceValues(forKeys: Set(Self.resourceKeys)) else { continue }
             let path = prefix + EnumeratedPath.relativePath(of: url, level: enumerator.level)
-            if values.isSymbolicLink == true {
-                // Match the previous behaviour: resolve the symlink and keep it only if it
-                // points at an existing non-directory. Without this, a `dir → linked-dir`
-                // symlink would land in the result list and later trip ChecksumCalculator
-                // when `contents(atPath:)` returns nil for a directory.
-                if isFile(path: path), !shouldExcludeFile(path: path) {
-                    emit(.file(path))
-                }
-            } else if values.isDirectory == true {
-                if shouldSkipDirectory(path: path) {
-                    enumerator.skipDescendants()
-                } else if skipsSubdirectories {
-                    emit(.directory(path))
-                }
-            } else if !shouldExcludeFile(path: path) {
-                emit(.file(path))
+            switch piece(for: path, values: values, listsDirectories: skipsSubdirectories) {
+            case .some(.pruned):
+                enumerator.skipDescendants()
+            case let .some(.report(piece)):
+                emit(piece)
+            case .none:
+                break
             }
         }
+    }
+
+    private enum Verdict {
+        case pruned
+        case report(Piece)
+    }
+
+    /// Decides what to do with one enumerated entry. `nil` means the entry is ignored.
+    private func piece(for path: String, values: URLResourceValues, listsDirectories: Bool) -> Verdict? {
+        if values.isSymbolicLink == true {
+            // Match the previous behaviour: resolve the symlink and keep it only if it
+            // points at an existing non-directory. Without this, a `dir → linked-dir`
+            // symlink would land in the result list and later trip ChecksumCalculator
+            // when `contents(atPath:)` returns nil for a directory.
+            return isFile(path: path) && !shouldExcludeFile(path: path) ? .report(.file(path)) : nil
+        }
+        if values.isDirectory == true {
+            if shouldSkipDirectory(path: path) {
+                return .pruned
+            }
+            return listsDirectories ? .report(.directory(path)) : nil
+        }
+        return shouldExcludeFile(path: path) ? nil : .report(.file(path))
     }
 
     /// True if `path` (a directory enumerated under `base`) is covered by any exclude pattern,
