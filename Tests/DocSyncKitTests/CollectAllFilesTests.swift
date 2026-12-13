@@ -114,4 +114,29 @@ struct CollectAllFilesTests {
         #expect(result.contains(".buildkit/keep.swift"))
         #expect(!result.contains(".build/cached.o"))
     }
+
+    @Test
+    func reportsRelativePathsForNonASCIIAndSpacedNames() throws {
+        let dir = try makeTempDir()
+        defer { try? fm.removeItem(at: dir) }
+        try write("x", at: "日本語/深い/ファイル.md", in: dir)
+        try write("x", at: "with space/a b.txt", in: dir)
+        try write("x", at: "top.txt", in: dir)
+
+        let result = try GlobExpander.collectAllFiles(under: dir, fileManager: fm)
+        #expect(Set(result) == ["日本語/深い/ファイル.md", "with space/a b.txt", "top.txt"])
+    }
+
+    @Test
+    func keepsBrokenSymlinksLikeBefore() throws {
+        let dir = try makeTempDir()
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createSymbolicLink(
+            at: dir.appending(path: "dangling"),
+            withDestinationURL: dir.appending(path: "missing"),
+        )
+
+        let result = try GlobExpander.collectAllFiles(under: dir, fileManager: fm)
+        #expect(result == ["dangling"])
+    }
 }

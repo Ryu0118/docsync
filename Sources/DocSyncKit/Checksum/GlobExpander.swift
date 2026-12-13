@@ -75,34 +75,33 @@ package enum GlobExpander {
     /// Enumerates every file under `base` while skipping `excludes`-matched directories
     /// without descending into them.
     ///
-    /// Uses `enumerator(atPath:)` so that excluded subtrees (e.g. `.build`, `node_modules`)
-    /// are pruned via ``FileManager/DirectoryEnumerator/skipDescendants()`` instead of being
-    /// enumerated and filtered out afterwards. This avoids the cost of walking into very
-    /// large generated directories at all.
+    /// Uses a URL-based enumerator that prefetches the entry type, so classifying an entry never
+    /// touches xattrs the way `attributesOfItem(atPath:)` does. Excluded subtrees (e.g. `.build`,
+    /// `node_modules`) are pruned via ``FileManager/DirectoryEnumerator/skipDescendants()`` instead of
+    /// being enumerated and filtered out afterwards.
     package static func collectAllFiles(
         under base: URL,
         fileManager: some FileManagerProtocol,
         excludes: [String],
     ) throws -> [String] {
-        guard let enumerator = fileManager.enumerator(atPath: base.path(percentEncoded: false)) else {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let enumerator = fileManager.enumerator(
+            at: base,
+            includingPropertiesForKeys: keys,
+            options: [],
+            errorHandler: nil,
+        ) else {
             return []
         }
         let compiledExcludes = excludes.map(GlobPattern.init)
         var result: [String] = []
-        while let path = enumerator.nextObject() as? String {
-            // `fileAttributes` is lstat-equivalent: symlinks report `.typeSymbolicLink`,
-            // not the target's type. If it is nil (rare on macOS, possible per Apple's docs)
-            // we skip the entry entirely — the previous `fileExists`-based code would have
-            // dropped these too.
-            guard let fileType = enumerator.fileAttributes?[.type] as? FileAttributeType else {
-                continue
-            }
-            switch fileType {
-            case .typeDirectory:
-                if shouldSkipDirectory(path: path, excludes: compiledExcludes) {
-                    enumerator.skipDescendants()
-                }
-            case .typeSymbolicLink:
+        while let url = enumerator.nextObject() as? URL {
+            // The entry type comes from lstat-equivalent resource values: symlinks report
+            // `isSymbolicLink` and are never followed. If the values are unavailable we skip the
+            // entry entirely, as the `fileExists`-based code before the enumerator did.
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+            let path = EnumeratedPath.relativePath(of: url, level: enumerator.level)
+            if values.isSymbolicLink == true {
                 // Match the previous behaviour: resolve the symlink and keep it only if it
                 // points at an existing non-directory. Without this, a `dir → linked-dir`
                 // symlink would land in the result list and later trip ChecksumCalculator
@@ -112,10 +111,12 @@ package enum GlobExpander {
                 {
                     result.append(path)
                 }
-            default:
-                if !shouldExcludeFile(path: path, excludes: compiledExcludes) {
-                    result.append(path)
+            } else if values.isDirectory == true {
+                if shouldSkipDirectory(path: path, excludes: compiledExcludes) {
+                    enumerator.skipDescendants()
                 }
+            } else if !shouldExcludeFile(path: path, excludes: compiledExcludes) {
+                result.append(path)
             }
         }
         return result
@@ -158,7 +159,7 @@ package enum GlobExpander {
     private static func isFile(path: String, base: URL, fileManager: some FileManagerProtocol) -> Bool {
         var isDir: ObjCBool = false
         let full = base.appending(path: path).path(percentEncoded: false)
-        fileManager.fileExists(atPath: full, isDirectory: &isDir)
+        _ = fileManager.fileExists(atPath: full, isDirectory: &isDir)
         return !isDir.boolValue
     }
 }
