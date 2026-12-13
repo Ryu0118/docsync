@@ -114,4 +114,56 @@ struct CollectAllFilesTests {
         #expect(result.contains(".buildkit/keep.swift"))
         #expect(!result.contains(".build/cached.o"))
     }
+
+    @Test
+    func reportsRelativePathsForNonASCIIAndSpacedNames() throws {
+        let dir = try makeTempDir()
+        defer { try? fm.removeItem(at: dir) }
+        try write("x", at: "日本語/深い/ファイル.md", in: dir)
+        try write("x", at: "with space/a b.txt", in: dir)
+        try write("x", at: "top.txt", in: dir)
+
+        let result = try GlobExpander.collectAllFiles(under: dir, fileManager: fm)
+        #expect(Set(result) == ["日本語/深い/ファイル.md", "with space/a b.txt", "top.txt"])
+    }
+
+    @Test
+    func keepsBrokenSymlinksLikeBefore() throws {
+        let dir = try makeTempDir()
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createSymbolicLink(
+            at: dir.appending(path: "dangling"),
+            withDestinationURL: dir.appending(path: "missing"),
+        )
+
+        let result = try GlobExpander.collectAllFiles(under: dir, fileManager: fm)
+        #expect(result == ["dangling"])
+    }
+
+    @Test
+    func reportsTheSameBytesAsTheLegacyPathEnumerator() throws {
+        let dir = try makeTempDir()
+        defer { try? fm.removeItem(at: dir) }
+        // Checksums hash the UTF-8 bytes of these paths, so NFD and NFC spellings must survive untouched.
+        let decomposed = "\u{304B}\u{3099}a.md"
+        let composed = "\u{304C}b.md"
+        try write("x", at: "dir/\(decomposed)", in: dir)
+        try write("x", at: "dir/\(composed)", in: dir)
+        try write("x", at: "\u{65}\u{301}/c.md", in: dir)
+        try write("x", at: "top.md", in: dir)
+
+        let legacy = try #require(fm.enumerator(atPath: dir.path(percentEncoded: false)))
+        var expected: [[UInt8]] = []
+        while let path = legacy.nextObject() as? String {
+            var isDirectory: ObjCBool = false
+            _ = fm.fileExists(atPath: dir.appending(path: path).path(percentEncoded: false), isDirectory: &isDirectory)
+            if !isDirectory.boolValue {
+                expected.append(Array(path.utf8))
+            }
+        }
+
+        let sequential = try GlobExpander.collectAllFiles(under: dir, fileManager: fm)
+        #expect(sequential.map { Array($0.utf8) } == expected)
+        #expect(expected.count == 4)
+    }
 }
