@@ -1,6 +1,6 @@
 {
   "name": "docsync",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "docsync CLI configuration, error recovery, and integration guide for AI agents and humans.",
   "author": {
     "name": "Ryu0118"
