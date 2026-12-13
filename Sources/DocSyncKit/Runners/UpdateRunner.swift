@@ -39,6 +39,7 @@ package struct UpdateRunner {
                 relativeTo: base,
                 fileManager: fileManager,
                 cachedAllFiles: allFiles,
+                cachedAllFilesAreExcluded: true,
             )
         }
 

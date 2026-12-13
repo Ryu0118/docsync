@@ -30,21 +30,25 @@ package enum GlobExpander {
     ///
     /// Literal (non-glob) entries in `patterns` bypass `excludes` so explicit user intent
     /// always wins. `cachedAllFiles` lets callers reuse a single directory enumeration
-    /// across multiple `expand` invocations sharing the same `base`.
+    /// across multiple `expand` invocations sharing the same `base`. Pass
+    /// `cachedAllFilesAreExcluded: true` when that list came from
+    /// ``collectAllFiles(under:fileManager:excludes:)`` with the same `excludes`, so the
+    /// (otherwise defensive) re-filtering of every cached path against every exclude is skipped.
     package static func expand(
         patterns: [String],
         excludes: [String],
         relativeTo base: URL,
         fileManager: some FileManagerProtocol,
         cachedAllFiles: [String]?,
+        cachedAllFilesAreExcluded: Bool = false,
     ) throws -> [String] {
         let lazyAllFiles = LazyThrowing<[String]> {
-            // When the caller passes cachedAllFiles we cannot know whether they pre-applied
-            // excludes, so we re-apply here defensively. The cache-less path delegates to
+            // Unless the caller says the cache is already filtered, we cannot know whether they
+            // pre-applied excludes, so we re-apply here defensively. The cache-less path delegates to
             // the excludes-aware collectAllFiles so that subpath entries matching excludes
             // are dropped *before* the expensive per-path fileExists check runs.
             if let cachedAllFiles {
-                guard !excludes.isEmpty else { return cachedAllFiles }
+                guard !excludes.isEmpty, !cachedAllFilesAreExcluded else { return cachedAllFiles }
                 let compiled = excludes.map(GlobPattern.init)
                 return cachedAllFiles.filter { path in
                     let indexed = IndexedPath(path)

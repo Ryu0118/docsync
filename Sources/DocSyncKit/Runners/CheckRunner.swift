@@ -113,6 +113,7 @@ package struct CheckRunner {
             relativeTo: base,
             fileManager: fileManager,
             cachedAllFiles: allFiles,
+            cachedAllFilesAreExcluded: true,
         )
         return computed == stored
             ? .inSync(ruleName: rule.name)

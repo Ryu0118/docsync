@@ -24,13 +24,15 @@ package enum ChecksumCalculator {
     }
 
     /// Accepts top-level `excludes` and an optional `cachedAllFiles` to amortise directory
-    /// enumeration across rules. Literal entries in `sources` bypass `excludes`.
+    /// enumeration across rules. Literal entries in `sources` bypass `excludes`. Set
+    /// `cachedAllFilesAreExcluded` when `cachedAllFiles` already had `excludes` applied.
     package static func calculate(
         sources: [String],
         excludes: [String],
         relativeTo base: URL,
         fileManager: some FileManagerProtocol,
         cachedAllFiles: [String]?,
+        cachedAllFilesAreExcluded: Bool = false,
     ) throws -> String {
         let resolved = try GlobExpander.expand(
             patterns: sources,
@@ -38,6 +40,7 @@ package enum ChecksumCalculator {
             relativeTo: base,
             fileManager: fileManager,
             cachedAllFiles: cachedAllFiles,
+            cachedAllFilesAreExcluded: cachedAllFilesAreExcluded,
         )
         let hasher = try resolved.reduce(into: SHA256()) { hasher, path in
             let url = base.appending(path: path)

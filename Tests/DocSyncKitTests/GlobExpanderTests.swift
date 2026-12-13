@@ -286,4 +286,31 @@ struct GlobExpanderTests {
             )
         }
     }
+
+    @Test
+    func cachedFilesAreRefilteredUnlessCallerVouchesForThem() throws {
+        let dir = try makeTempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let cached = ["Sources/A.swift", ".build/cached.swift"]
+
+        let defensive = try GlobExpander.expand(
+            patterns: ["**/*.swift"],
+            excludes: [".build/**"],
+            relativeTo: dir,
+            fileManager: fm,
+            cachedAllFiles: cached,
+        )
+        #expect(defensive == ["Sources/A.swift"])
+
+        // With `cachedAllFilesAreExcluded` the list is trusted as is (the caller already applied excludes).
+        let trusted = try GlobExpander.expand(
+            patterns: ["**/*.swift"],
+            excludes: [".build/**"],
+            relativeTo: dir,
+            fileManager: fm,
+            cachedAllFiles: cached,
+            cachedAllFilesAreExcluded: true,
+        )
+        #expect(trusted == [".build/cached.swift", "Sources/A.swift"])
+    }
 }
