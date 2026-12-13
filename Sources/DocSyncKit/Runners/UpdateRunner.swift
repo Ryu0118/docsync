@@ -1,4 +1,3 @@
-import AsyncOperations
 import FileManagerProtocol
 import Foundation
 
@@ -26,24 +25,17 @@ package struct UpdateRunner {
         var config = try configLoader.load(from: configURL)
         let base = configURL.deletingLastPathComponent()
 
-        let excludes = config.excludes
-        let allFiles = try GlobExpander.collectAllFiles(
+        let allFiles = await GlobExpander.collectAllFilesConcurrently(
             under: base,
             fileManager: fileManager,
-            excludes: excludes,
+            excludes: config.excludes,
         )
-        let table = await GlobMatchTable(
-            patterns: config.rules.flatMap { GlobExpander.globPatterns(in: $0.sources) },
-            files: allFiles,
+        let checksums = try await ChecksumCalculator.calculateAll(
+            sources: config.rules.map(\.sources),
+            relativeTo: base,
+            fileManager: fileManager,
+            allFiles: allFiles,
         )
-        let checksums = try await config.rules.asyncMap(numberOfConcurrentTasks: 10) { rule in
-            try ChecksumCalculator.calculate(
-                sources: rule.sources,
-                relativeTo: base,
-                fileManager: fileManager,
-                table: table,
-            )
-        }
 
         config.rules = zip(config.rules, checksums).map { rule, checksum in
             var updated = rule

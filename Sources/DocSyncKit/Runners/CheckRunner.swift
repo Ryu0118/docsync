@@ -1,4 +1,3 @@
-import AsyncOperations
 import FileManagerProtocol
 import Foundation
 
@@ -59,19 +58,21 @@ package struct CheckRunner {
     private func evaluateConfig() async throws -> CheckResult {
         let config = try configLoader.load(from: configURL)
         let base = configURL.deletingLastPathComponent()
-        let allFiles = try GlobExpander.collectAllFiles(
+        let allFiles = await GlobExpander.collectAllFilesConcurrently(
             under: base,
             fileManager: fileManager,
             excludes: config.excludes,
         )
         // Rules without a stored checksum are never expanded, so their globs must not be matched
-        // (or fail) here either.
-        let globs = config.rules
-            .filter { !($0.checksum ?? "").isEmpty }
-            .flatMap { GlobExpander.globPatterns(in: $0.sources) }
-        let table = await GlobMatchTable(patterns: globs, files: allFiles)
-        let statuses = try await config.rules.asyncMap(numberOfConcurrentTasks: 10) { rule in
-            try evaluate(rule: rule, base: base, table: table)
+        // (or fail) either.
+        let computed = try await ChecksumCalculator.calculateAll(
+            sources: config.rules.map { hasStoredChecksum($0) ? $0.sources : nil },
+            relativeTo: base,
+            fileManager: fileManager,
+            allFiles: allFiles,
+        )
+        let statuses = zip(config.rules, computed).map { rule, checksum in
+            status(of: rule, computed: checksum)
         }
         return CheckResult(statuses: statuses)
     }
@@ -104,21 +105,13 @@ package struct CheckRunner {
         }
     }
 
-    private func evaluate(
-        rule: DocSyncConfig.Rule,
-        base: URL,
-        table: GlobMatchTable,
-    ) throws -> RuleStatus {
-        guard let stored = rule.checksum, !stored.isEmpty else {
-            return .missingChecksum(ruleName: rule.name)
-        }
-        let computed = try ChecksumCalculator.calculate(
-            sources: rule.sources,
-            relativeTo: base,
-            fileManager: fileManager,
-            table: table,
-        )
-        return computed == stored
+    private func hasStoredChecksum(_ rule: DocSyncConfig.Rule) -> Bool {
+        !(rule.checksum ?? "").isEmpty
+    }
+
+    private func status(of rule: DocSyncConfig.Rule, computed: String?) -> RuleStatus {
+        guard let computed else { return .missingChecksum(ruleName: rule.name) }
+        return computed == rule.checksum
             ? .inSync(ruleName: rule.name)
             : .outOfSync(ruleName: rule.name, doc: rule.doc, message: rule.message)
     }
