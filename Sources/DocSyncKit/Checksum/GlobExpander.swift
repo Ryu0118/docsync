@@ -44,15 +44,19 @@ package enum GlobExpander {
             // the excludes-aware collectAllFiles so that subpath entries matching excludes
             // are dropped *before* the expensive per-path fileExists check runs.
             if let cachedAllFiles {
-                return excludes.isEmpty
-                    ? cachedAllFiles
-                    : cachedAllFiles.filter { path in !excludes.contains { matchesGlob(pattern: $0, path: path) } }
+                guard !excludes.isEmpty else { return cachedAllFiles }
+                let compiled = excludes.map(GlobPattern.init)
+                return cachedAllFiles.filter { path in
+                    let indexed = IndexedPath(path)
+                    return !compiled.contains { $0.matches(indexed) }
+                }
             }
             return try collectAllFiles(under: base, fileManager: fileManager, excludes: excludes)
         }
         let expanded = try patterns.flatMap { pattern -> [String] in
             guard isGlob(pattern) else { return [pattern] }
-            let matched = try lazyAllFiles.value().filter { matchesGlob(pattern: pattern, path: $0) }
+            let compiled = GlobPattern(pattern)
+            let matched = try lazyAllFiles.value().filter { compiled.matches($0) }
             guard !matched.isEmpty else { throw ChecksumError.noGlobMatches(pattern) }
             return matched
         }
@@ -83,6 +87,7 @@ package enum GlobExpander {
         guard let enumerator = fileManager.enumerator(atPath: base.path(percentEncoded: false)) else {
             return []
         }
+        let compiledExcludes = excludes.map(GlobPattern.init)
         var result: [String] = []
         while let path = enumerator.nextObject() as? String {
             // `fileAttributes` is lstat-equivalent: symlinks report `.typeSymbolicLink`,
@@ -94,7 +99,7 @@ package enum GlobExpander {
             }
             switch fileType {
             case .typeDirectory:
-                if shouldSkipDirectory(path: path, excludes: excludes) {
+                if shouldSkipDirectory(path: path, excludes: compiledExcludes) {
                     enumerator.skipDescendants()
                 }
             case .typeSymbolicLink:
@@ -103,12 +108,12 @@ package enum GlobExpander {
                 // symlink would land in the result list and later trip ChecksumCalculator
                 // when `contents(atPath:)` returns nil for a directory.
                 if isFile(path: path, base: base, fileManager: fileManager),
-                   !shouldExcludeFile(path: path, excludes: excludes)
+                   !shouldExcludeFile(path: path, excludes: compiledExcludes)
                 {
                     result.append(path)
                 }
             default:
-                if !shouldExcludeFile(path: path, excludes: excludes) {
+                if !shouldExcludeFile(path: path, excludes: compiledExcludes) {
                     result.append(path)
                 }
             }
@@ -122,15 +127,16 @@ package enum GlobExpander {
     /// A pattern ending in `/**` (or just `**`) covers the directory itself and everything
     /// under it. We probe matching with a sentinel suffix so a pattern like `.build/**`
     /// matches the directory `.build`.
-    private static func shouldSkipDirectory(path: String, excludes: [String]) -> Bool {
+    private static func shouldSkipDirectory(path: String, excludes: [GlobPattern]) -> Bool {
         guard !excludes.isEmpty else { return false }
-        let probe = path + "/" + directorySkipSentinel
-        return excludes.contains { matchesGlob(pattern: $0, path: probe) }
+        let probe = IndexedPath(path + "/" + directorySkipSentinel)
+        return excludes.contains { $0.matches(probe) }
     }
 
-    private static func shouldExcludeFile(path: String, excludes: [String]) -> Bool {
+    private static func shouldExcludeFile(path: String, excludes: [GlobPattern]) -> Bool {
         guard !excludes.isEmpty else { return false }
-        return excludes.contains { matchesGlob(pattern: $0, path: path) }
+        let indexed = IndexedPath(path)
+        return excludes.contains { $0.matches(indexed) }
     }
 
     /// Synthetic filename appended to a directory path when probing whether an exclude
@@ -142,7 +148,7 @@ package enum GlobExpander {
     ///
     /// `**` matches zero or more path components; `*` matches within a single component; `?` matches one character.
     package static func matchesGlob(pattern: String, path: String) -> Bool {
-        matchGlob(pattern: Array(pattern), patternIndex: 0, path: Array(path), pathIndex: 0)
+        GlobPattern(pattern).matches(path)
     }
 
     private static func isGlob(_ pattern: String) -> Bool {
@@ -154,97 +160,5 @@ package enum GlobExpander {
         let full = base.appending(path: path).path(percentEncoded: false)
         fileManager.fileExists(atPath: full, isDirectory: &isDir)
         return !isDir.boolValue
-    }
-
-    private static func matchGlob(
-        pattern: [Character],
-        patternIndex: Int,
-        path: [Character],
-        pathIndex: Int,
-    ) -> Bool {
-        var patIdx = patternIndex
-        var pathIdx = pathIndex
-
-        while patIdx < pattern.count {
-            let char = pattern[patIdx]
-            if char == "*" {
-                return matchStar(pattern: pattern, patternIndex: patIdx, path: path, pathIndex: pathIdx)
-            }
-            guard let next = advanceLiteral(char: char, patIdx: &patIdx, pathIdx: &pathIdx, path: path) else {
-                return false
-            }
-            _ = next
-        }
-        return pathIdx == path.count
-    }
-
-    /// Advances `patIdx` and `pathIdx` by one for `?` or a literal character match.
-    /// Returns `true` on success, `nil` (false) if the match fails.
-    private static func advanceLiteral(
-        char: Character,
-        patIdx: inout Int,
-        pathIdx: inout Int,
-        path: [Character],
-    ) -> Bool? {
-        if char == "?" {
-            guard pathIdx < path.count, path[pathIdx] != "/" else { return nil }
-        } else {
-            guard pathIdx < path.count, char == path[pathIdx] else { return nil }
-        }
-        patIdx += 1
-        pathIdx += 1
-        return true
-    }
-
-    private static func matchStar(
-        pattern: [Character],
-        patternIndex: Int,
-        path: [Character],
-        pathIndex: Int,
-    ) -> Bool {
-        let isDoublestar = patternIndex + 1 < pattern.count && pattern[patternIndex + 1] == "*"
-        return if isDoublestar {
-            matchDoublestar(pattern: pattern, patternIndex: patternIndex, path: path, pathIndex: pathIndex)
-        } else {
-            matchSinglestar(pattern: pattern, patternIndex: patternIndex, path: path, pathIndex: pathIndex)
-        }
-    }
-
-    private static func matchDoublestar(
-        pattern: [Character],
-        patternIndex: Int,
-        path: [Character],
-        pathIndex: Int,
-    ) -> Bool {
-        var nextPatIdx = patternIndex + 2
-        if nextPatIdx < pattern.count, pattern[nextPatIdx] == "/" {
-            nextPatIdx += 1
-        }
-        var tryPathIdx = pathIndex
-        while true {
-            if matchGlob(pattern: pattern, patternIndex: nextPatIdx, path: path, pathIndex: tryPathIdx) {
-                return true
-            }
-            if tryPathIdx >= path.count { break }
-            tryPathIdx += 1
-        }
-        return false
-    }
-
-    private static func matchSinglestar(
-        pattern: [Character],
-        patternIndex: Int,
-        path: [Character],
-        pathIndex: Int,
-    ) -> Bool {
-        let nextPatIdx = patternIndex + 1
-        var tryPathIdx = pathIndex
-        while tryPathIdx < path.count, path[tryPathIdx] != "/" {
-            if matchGlob(pattern: pattern, patternIndex: nextPatIdx, path: path, pathIndex: tryPathIdx) {
-                return true
-            }
-            tryPathIdx += 1
-        }
-        return matchGlob(pattern: pattern, patternIndex: nextPatIdx, path: path, pathIndex: tryPathIdx)
     }
 }
