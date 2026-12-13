@@ -110,66 +110,18 @@ package enum GlobExpander {
         fileManager: some FileManagerProtocol,
         excludes: [String],
     ) throws -> [String] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        guard let enumerator = fileManager.enumerator(
-            at: base,
-            includingPropertiesForKeys: keys,
-            options: [],
-            errorHandler: nil,
-        ) else {
-            return []
-        }
-        let compiledExcludes = excludes.map(GlobPattern.init)
-        var result: [String] = []
-        while let url = enumerator.nextObject() as? URL {
-            // The entry type comes from lstat-equivalent resource values: symlinks report
-            // `isSymbolicLink` and are never followed. If the values are unavailable we skip the
-            // entry entirely, as the `fileExists`-based code before the enumerator did.
-            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
-            let path = EnumeratedPath.relativePath(of: url, level: enumerator.level)
-            if values.isSymbolicLink == true {
-                // Match the previous behaviour: resolve the symlink and keep it only if it
-                // points at an existing non-directory. Without this, a `dir → linked-dir`
-                // symlink would land in the result list and later trip ChecksumCalculator
-                // when `contents(atPath:)` returns nil for a directory.
-                if isFile(path: path, base: base, fileManager: fileManager),
-                   !shouldExcludeFile(path: path, excludes: compiledExcludes)
-                {
-                    result.append(path)
-                }
-            } else if values.isDirectory == true {
-                if shouldSkipDirectory(path: path, excludes: compiledExcludes) {
-                    enumerator.skipDescendants()
-                }
-            } else if !shouldExcludeFile(path: path, excludes: compiledExcludes) {
-                result.append(path)
-            }
-        }
-        return result
+        FileCollector(base: base, fileManager: fileManager, excludes: excludes).collectAll()
     }
 
-    /// True if `path` (a directory enumerated under `base`) is covered by any exclude pattern,
-    /// in which case the enumerator can safely skip descending into it.
-    ///
-    /// A pattern ending in `/**` (or just `**`) covers the directory itself and everything
-    /// under it. We probe matching with a sentinel suffix so a pattern like `.build/**`
-    /// matches the directory `.build`.
-    private static func shouldSkipDirectory(path: String, excludes: [GlobPattern]) -> Bool {
-        guard !excludes.isEmpty else { return false }
-        let probe = IndexedPath(path + "/" + directorySkipSentinel)
-        return excludes.contains { $0.matches(probe) }
+    /// Same result (and order) as ``collectAllFiles(under:fileManager:excludes:)``, but the directory tree
+    /// is walked by several tasks at once, bounded by the number of active processors.
+    package static func collectAllFilesConcurrently(
+        under base: URL,
+        fileManager: some FileManagerProtocol,
+        excludes: [String],
+    ) async -> [String] {
+        await FileCollector(base: base, fileManager: fileManager, excludes: excludes).collectAllConcurrently()
     }
-
-    private static func shouldExcludeFile(path: String, excludes: [GlobPattern]) -> Bool {
-        guard !excludes.isEmpty else { return false }
-        let indexed = IndexedPath(path)
-        return excludes.contains { $0.matches(indexed) }
-    }
-
-    /// Synthetic filename appended to a directory path when probing whether an exclude
-    /// pattern would cover everything under it. Picked to be extremely unlikely to collide
-    /// with real source file names.
-    private static let directorySkipSentinel = "__docsync_skip_probe__"
 
     /// Returns true if `path` matches the glob `pattern`.
     ///
@@ -180,12 +132,5 @@ package enum GlobExpander {
 
     private static func isGlob(_ pattern: String) -> Bool {
         pattern.contains("*") || pattern.contains("?")
-    }
-
-    private static func isFile(path: String, base: URL, fileManager: some FileManagerProtocol) -> Bool {
-        var isDir: ObjCBool = false
-        let full = base.appending(path: path).path(percentEncoded: false)
-        _ = fileManager.fileExists(atPath: full, isDirectory: &isDir)
-        return !isDir.boolValue
     }
 }
