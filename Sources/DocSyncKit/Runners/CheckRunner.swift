@@ -64,8 +64,14 @@ package struct CheckRunner {
             fileManager: fileManager,
             excludes: config.excludes,
         )
+        // Rules without a stored checksum are never expanded, so their globs must not be matched
+        // (or fail) here either.
+        let globs = config.rules
+            .filter { !($0.checksum ?? "").isEmpty }
+            .flatMap { GlobExpander.globPatterns(in: $0.sources) }
+        let table = await GlobMatchTable(patterns: globs, files: allFiles)
         let statuses = try await config.rules.asyncMap(numberOfConcurrentTasks: 10) { rule in
-            try evaluate(rule: rule, base: base, excludes: config.excludes, allFiles: allFiles)
+            try evaluate(rule: rule, base: base, table: table)
         }
         return CheckResult(statuses: statuses)
     }
@@ -101,19 +107,16 @@ package struct CheckRunner {
     private func evaluate(
         rule: DocSyncConfig.Rule,
         base: URL,
-        excludes: [String],
-        allFiles: [String],
+        table: GlobMatchTable,
     ) throws -> RuleStatus {
         guard let stored = rule.checksum, !stored.isEmpty else {
             return .missingChecksum(ruleName: rule.name)
         }
         let computed = try ChecksumCalculator.calculate(
             sources: rule.sources,
-            excludes: excludes,
             relativeTo: base,
             fileManager: fileManager,
-            cachedAllFiles: allFiles,
-            cachedAllFilesAreExcluded: true,
+            table: table,
         )
         return computed == stored
             ? .inSync(ruleName: rule.name)

@@ -32,14 +32,16 @@ package struct UpdateRunner {
             fileManager: fileManager,
             excludes: excludes,
         )
+        let table = await GlobMatchTable(
+            patterns: config.rules.flatMap { GlobExpander.globPatterns(in: $0.sources) },
+            files: allFiles,
+        )
         let checksums = try await config.rules.asyncMap(numberOfConcurrentTasks: 10) { rule in
             try ChecksumCalculator.calculate(
                 sources: rule.sources,
-                excludes: excludes,
                 relativeTo: base,
                 fileManager: fileManager,
-                cachedAllFiles: allFiles,
-                cachedAllFilesAreExcluded: true,
+                table: table,
             )
         }
 

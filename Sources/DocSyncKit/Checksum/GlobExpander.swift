@@ -57,10 +57,32 @@ package enum GlobExpander {
             }
             return try collectAllFiles(under: base, fileManager: fileManager, excludes: excludes)
         }
+        return try expand(patterns: patterns) { pattern in
+            let compiled = GlobPattern(pattern)
+            return try lazyAllFiles.value().filter { compiled.matches($0) }
+        }
+    }
+
+    /// Expands `patterns` using matches that were computed up front for the whole rule set.
+    ///
+    /// `table` must have been built from (at least) every glob in `patterns`; see
+    /// ``globPatterns(in:)``. Behaviour is otherwise identical to the file-list based overload.
+    package static func expand(patterns: [String], table: GlobMatchTable) throws -> [String] {
+        try expand(patterns: patterns) { table.matches(for: $0) ?? [] }
+    }
+
+    /// The entries of `patterns` that contain wildcards (literal paths are returned as-is by `expand`).
+    package static func globPatterns(in patterns: [String]) -> [String] {
+        patterns.filter(isGlob)
+    }
+
+    private static func expand(
+        patterns: [String],
+        matches: (String) throws -> [String],
+    ) throws -> [String] {
         let expanded = try patterns.flatMap { pattern -> [String] in
             guard isGlob(pattern) else { return [pattern] }
-            let compiled = GlobPattern(pattern)
-            let matched = try lazyAllFiles.value().filter { compiled.matches($0) }
+            let matched = try matches(pattern)
             guard !matched.isEmpty else { throw ChecksumError.noGlobMatches(pattern) }
             return matched
         }

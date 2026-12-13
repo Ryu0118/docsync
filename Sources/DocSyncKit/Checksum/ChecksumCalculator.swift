@@ -42,6 +42,26 @@ package enum ChecksumCalculator {
             cachedAllFiles: cachedAllFiles,
             cachedAllFilesAreExcluded: cachedAllFilesAreExcluded,
         )
+        return try digest(of: resolved, relativeTo: base, fileManager: fileManager)
+    }
+
+    /// Same as ``calculate(sources:excludes:relativeTo:fileManager:cachedAllFiles:cachedAllFilesAreExcluded:)``
+    /// but resolves globs through `table`, which was built once for all rules.
+    package static func calculate(
+        sources: [String],
+        relativeTo base: URL,
+        fileManager: some FileManagerProtocol,
+        table: GlobMatchTable,
+    ) throws -> String {
+        let resolved = try GlobExpander.expand(patterns: sources, table: table)
+        return try digest(of: resolved, relativeTo: base, fileManager: fileManager)
+    }
+
+    private static func digest(
+        of resolved: [String],
+        relativeTo base: URL,
+        fileManager: some FileManagerProtocol,
+    ) throws -> String {
         let hasher = try resolved.reduce(into: SHA256()) { hasher, path in
             let url = base.appending(path: path)
             guard let data = fileManager.contents(atPath: url.path(percentEncoded: false)) else {
