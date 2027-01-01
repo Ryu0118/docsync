@@ -17,6 +17,6 @@ targets:
   assetName: periphery-3.8.0.artifactbundle.zip
   checksum: a9c7bfb1483dde1f4b660bc64183161fde3b519b7392add51ec8fe8b846cf494
 - reference: Ryu0118/my-swift-linter
-  version: 0.14.0
-  assetName: my-swift-linter-0.14.0.artifactbundle.zip
-  checksum: a5b5f2bb9312bcd6bc4dd194d94bb2e1a34027ef5996700bcc9c72dec863a030
+  version: 0.15.0
+  assetName: my-swift-linter-0.15.0.artifactbundle.zip
+  checksum: 3f65a16e7f547da1e20a3e22968d67bbe659dae859b68bd2ced5fe87c3a6cc58
